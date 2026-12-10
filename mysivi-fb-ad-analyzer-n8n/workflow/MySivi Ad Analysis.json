@@ -1,0 +1,529 @@
+{
+  "name": "MySivi Ad Analysis",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        320
+      ],
+      "id": "771478ec-2d0c-4ad8-86f3-cc5685a09ce6",
+      "name": " Manual Trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/curious_coder~facebook-ads-library-scraper/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"urls\": [\n    {\n      \"url\": \"https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=IN&q=mysivi&search_type=keyword_unordered&media_type=all\"\n    }\n  ],\n  \"count\": 20\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -96,
+        320
+      ],
+      "id": "ead2f753-b573-4424-bc60-56626941b932",
+      "name": "Scrape FB Ads (Apify)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "rtqHR7Baaj6auPeQ",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const clean = v => String(v ?? '').replace(/\\s+$/g, '').replace(/^\\s+/g, '');\n\nreturn $input.all().map(item => {\n  const d = item.json;\n  const s = d.snapshot || {};\n  const c = (s.cards && s.cards[0]) || {};\n\n  return {\n    json: {\n      ad_id: clean(d.ad_archive_id),\n      page_name: clean(s.page_name),\n      is_active: d.is_active === true,\n      title: clean(c.title ?? s.title),\n      body: clean(c.body ?? s.body?.text),\n      cta_text: clean(s.cta_text ?? c.cta_text),\n      link_url: clean(c.link_url ?? s.link_url),\n      video_url: clean(c.video_sd_url ?? s.videos?.[0]?.video_sd_url),\n      image_url: clean(c.original_image_url ?? c.resized_image_url),\n      page_likes: Number(s.page_like_count ?? 0)\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        320
+      ],
+      "id": "ffd5be37-ff38-40af-8d94-d79628b34588",
+      "name": "Extract Ad Fields"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        352,
+        320
+      ],
+      "id": "8c526ac6-6330-491b-b96e-01969fed1d7c",
+      "name": "Loop Over Ads"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.5-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.5-flash-lite"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are an expert Facebook ad analyst. Analyse this ad for MySivi (an AI English-speaking app in India).\nThe ad text may be in Hindi, Kannada, Telugu, Bengali or English. Analyse it in its original language but write your JSON answer in English.\n\nTitle: {{ $json.title }}\nBody: {{ $json.body }}\nCTA: {{ $json.cta_text }}\n\nReturn ONLY valid JSON, no markdown, in this format:\n{\n  \"hook\": \"the opening line/attention grabber\",\n  \"body_summary\": \"one-line summary of the offer/message\",\n  \"cta\": \"the call to action\",\n  \"hook_score\": 0-10,\n  \"clarity_score\": 0-10,\n  \"cta_score\": 0-10,\n  \"overall_score\": 0-10,\n  \"reason\": \"2 lines on why this score\"\n}\n"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "maxOutputTokens": 4096
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        576,
+        320
+      ],
+      "id": "03a77b99-90d1-4cab-8c94-277afdeff4b2",
+      "name": " Analyse Ad (Gemini)",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "executeOnce": false,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "thiUTWDIjiFmKml0",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        928,
+        400
+      ],
+      "id": "8a412058-99d7-407c-8a07-0d6378b79aee",
+      "name": " Wait 5s (Rate Limit)",
+      "webhookId": "50c617fa-9f49-436e-b5bd-b1e8368b01f7"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ads = $('3. Extract Ad Fields').all();\nconst results = $input.all();\n\nreturn results.map((item, i) => {\n  const raw = item.json.content?.parts?.[0]?.text || '';\n  const cleaned = raw.replace(/```json|```/g, '').trim();\n\n  let a = {};\n  let ok = true;\n  try {\n    a = JSON.parse(cleaned);\n  } catch (e) {\n    ok = false;\n    a = { reason: 'parse error: ' + raw.slice(0, 100) };\n  }\n\n  const ad = ads[i]?.json || {};\n\n  return {\n    json: {\n      ad_id: ad.ad_id,\n      page_name: ad.page_name,\n      is_active: ad.is_active,\n      title: ad.title,\n      body: ad.body,\n      cta_text: ad.cta_text,\n      link_url: ad.link_url,\n      video_url: ad.video_url,\n      page_likes: ad.page_likes,\n      hook: a.hook ?? '',\n      body_summary: a.body_summary ?? '',\n      cta: a.cta ?? '',\n      hook_score: Number(a.hook_score ?? 0),\n      clarity_score: Number(a.clarity_score ?? 0),\n      cta_score: Number(a.cta_score ?? 0),\n      overall_score: Number(a.overall_score ?? 0),\n      reason: a.reason ?? '',\n      parse_ok: ok\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        32
+      ],
+      "id": "2ae2563b-0a87-44d0-a91c-b45949cc304e",
+      "name": "Parse Gemini Output"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1YJznfhf8TCAWbfhRsmkXT6-EfjAV2m1TBpS6SXa2Gmk",
+          "mode": "list",
+          "cachedResultName": "MySivi Ad Analysis",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1YJznfhf8TCAWbfhRsmkXT6-EfjAV2m1TBpS6SXa2Gmk/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1YJznfhf8TCAWbfhRsmkXT6-EfjAV2m1TBpS6SXa2Gmk/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ad_id": "={{ $json.ad_id }}",
+            "page_name": "={{ $json.page_name }}",
+            "is_active": "={{ $json.is_active }}",
+            "title": "={{ $json.title }}",
+            "body": "={{ $json.body }}",
+            "cta_text": "={{ $json.cta_text }}",
+            "link_url": "={{ $json.link_url }}",
+            "video_url": "={{ $json.video_url }}",
+            "page_likes": "={{ $json.page_likes }}",
+            "hook": "={{ $json.hook }}",
+            "body_summary": "={{ $json.body_summary }}",
+            "cta": "={{ $json.cta }}",
+            "hook_score": "={{ $json.hook_score }}",
+            "clarity_score": "={{ $json.clarity_score }}",
+            "cta_score": "={{ $json.cta_score }}",
+            "overall_score": "={{ $json.overall_score }}",
+            "reason": "={{ $json.reason }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ad_id",
+              "displayName": "ad_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "page_name",
+              "displayName": "page_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "is_active",
+              "displayName": "is_active",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "body",
+              "displayName": "body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "cta_text",
+              "displayName": "cta_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "link_url",
+              "displayName": "link_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "video_url",
+              "displayName": "video_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "page_likes",
+              "displayName": "page_likes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hook",
+              "displayName": "hook",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "body_summary",
+              "displayName": "body_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "cta",
+              "displayName": "cta",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hook_score",
+              "displayName": "hook_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "clarity_score",
+              "displayName": "clarity_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "cta_score",
+              "displayName": "cta_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "overall_score",
+              "displayName": "overall_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        928,
+        128
+      ],
+      "id": "b519e851-1653-44c1-8cd7-589d4443282f",
+      "name": "Save to Google Sheets",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "kLI2SMDZeSeD77RK",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ads = $input.all()\n  .map(i => i.json)\n  .filter(a => a.parse_ok === true);\n\nif (ads.length === 0) {\n  return [{ json: { error: 'No valid ads found' } }];\n}\n\nads.sort((a, b) =>\n  b.overall_score - a.overall_score ||\n  b.hook_score - a.hook_score ||\n  b.clarity_score - a.clarity_score\n);\n\nconst best = ads[0];\nconst avg = (ads.reduce((s, a) => s + a.overall_score, 0) / ads.length).toFixed(2);\n\nreturn [{\n  json: {\n    best_ad: best,\n    total_ads: ads.length,\n    average_score: avg,\n    top_3: ads.slice(0, 3).map(a => ({\n      ad_id: a.ad_id,\n      title: a.title,\n      overall_score: a.overall_score,\n      hook_score: a.hook_score,\n      clarity_score: a.clarity_score\n    }))\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        928,
+        -64
+      ],
+      "id": "18d05450-9d3a-4257-8c1d-cf5b67c4965d",
+      "name": "Find Best Ad"
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');\n\nconst summary = $input.first().json;\nconst best = summary.best_ad;\n\nconst all = $('7. Parse Gemini Output').all()\n  .map(i => i.json)\n  .filter(a => a.parse_ok === true)\n  .sort((a, b) =>\n    b.overall_score - a.overall_score ||\n    b.hook_score - a.hook_score ||\n    b.clarity_score - a.clarity_score\n  );\n\nconst rows = all.map((a, i) => `\n  <tr>\n    <td>${i + 1}</td>\n    <td>${esc(a.ad_id)}</td>\n    <td>${esc(a.title)}</td>\n    <td>${a.hook_score}</td>\n    <td>${a.clarity_score}</td>\n    <td>${a.cta_score}</td>\n    <td><b>${a.overall_score}</b></td>\n  </tr>`).join('');\n\nconst html = `\n<div style=\"font-family:Arial,sans-serif;max-width:800px;margin:auto;color:#222\">\n  <h2 style=\"background:#2b2d42;color:#fff;padding:14px;border-radius:6px\">\n    MySivi Facebook Ad Analysis Report\n  </h2>\n  <p><b>Total ads analysed:</b> ${summary.total_ads} &nbsp;|&nbsp;\n     <b>Average score:</b> ${esc(summary.average_score)}/10</p>\n\n  <h3>Best Performing Ad</h3>\n  <div style=\"border:2px solid #2e9e5b;border-radius:6px;padding:12px\">\n    <p><b>Ad ID:</b> ${esc(best.ad_id)}</p>\n    <p><b>Title:</b> ${esc(best.title)}</p>\n    <p><b>Hook:</b> ${esc(best.hook)}</p>\n    <p><b>Summary:</b> ${esc(best.body_summary)}</p>\n    <p><b>CTA:</b> ${esc(best.cta)}</p>\n    <p><b>Scores:</b> Hook ${best.hook_score} | Clarity ${best.clarity_score} |\n       CTA ${best.cta_score} | Overall <b>${best.overall_score}</b></p>\n    <p><b>Why:</b> ${esc(best.reason)}</p>\n    <p><a href=\"${esc(best.link_url)}\">App link</a></p>\n  </div>\n\n  <h3>All Ads Ranked</h3>\n  <table border=\"1\" cellpadding=\"6\" cellspacing=\"0\" style=\"border-collapse:collapse;width:100%;font-size:13px\">\n    <tr style=\"background:#eee\">\n      <th>#</th><th>Ad ID</th><th>Title</th><th>Hook</th><th>Clarity</th><th>CTA</th><th>Overall</th>\n    </tr>\n    ${rows}\n  </table>\n\n  <p style=\"font-size:12px;color:#666;margin-top:16px\">\n    Note: Scores are AI-generated (Gemini) from ad copy only. Impressions/performance\n    data was not available, so this is not a measure of actual ad performance.\n  </p>\n</div>`;\n\nreturn [{ json: { html, subject: `MySivi Ad Analysis - Best Ad: ${best.ad_id} (Score ${best.overall_score}/10)` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        -64
+      ],
+      "id": "310479b8-3674-4574-9b98-d08616247515",
+      "name": "Build Report"
+    },
+    {
+      "parameters": {
+        "sendTo": "1121rajgupta@gmail.com\n",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1376,
+        -64
+      ],
+      "id": "ca50f25e-425a-4c60-a655-2be78d46d38b",
+      "name": " Email Report (Gmail)",
+      "webhookId": "ea6089bd-022a-42fe-9a4e-9c8a7023d26a",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "hgPLFD7EHmr1p2Vp",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    " Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Scrape FB Ads (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape FB Ads (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Extract Ad Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Ad Fields": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Ads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Ads": {
+      "main": [
+        [
+          {
+            "node": "Parse Gemini Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": " Analyse Ad (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    " Analyse Ad (Gemini)": {
+      "main": [
+        [
+          {
+            "node": " Wait 5s (Rate Limit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    " Wait 5s (Rate Limit)": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Ads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Gemini Output": {
+      "main": [
+        [
+          {
+            "node": "Save to Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find Best Ad",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [
+        []
+      ]
+    },
+    "Find Best Ad": {
+      "main": [
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Report": {
+      "main": [
+        [
+          {
+            "node": " Email Report (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "4f44809e-e08e-4834-ae33-227497965746",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ee5d81d0242f2de071856664eb545aeba56349d794ce023053d5ffab2bb02b80"
+  },
+  "nodeGroups": [],
+  "id": "wq1QWpirsUaWCEn3",
+  "tags": []
+}
